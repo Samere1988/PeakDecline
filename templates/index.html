@@ -25,8 +25,8 @@
             {{ card('main.plex_landing', 'Plex Watch Together', 'users') }}
             {{ card('main.plex_requests', 'Plex Requests', 'film') }}
             {{ card('main.games', 'Games', 'game') }}
+            {{ card('launcher_downloads.index', 'PeakDecline Games Client', 'game') }}
             {% if is_monitoring_owner() %}
-            {{ card('launcher_downloads.index', 'Windows Launcher', 'game') }}
             {{ card('monitoring.homepage', 'Server Dashboard', 'tv') }}
             {{ card('monitoring.kuma', 'Uptime Kuma', 'users') }}
             {% endif %}
