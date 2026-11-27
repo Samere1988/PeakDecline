@@ -75,6 +75,27 @@ class CloudSaveTests(unittest.TestCase):
         files = sorted(p.name for p in cloud_saves.folder_for('alice', 'sm64').iterdir())
         self.assertEqual(files, ['3.zip', '4.zip', '5.zip', '6.zip', '7.zip'])
 
+    def test_a_failed_upload_leaves_no_files(self):
+        from unittest.mock import patch
+        self.put('alice', 'sm64', archive({'s.sav': b'one'}))
+        # The database step fails after the upload was moved into place (its INSERT reads the time).
+        import sys, time as clock
+        real = clock.time
+        def failing_in_upload():
+            caller = sys._getframe(1)
+            while caller.f_code.co_filename.endswith('mock.py'):
+                caller = caller.f_back
+            if caller.f_code.co_name == 'upload':
+                self.assertTrue((cloud_saves.folder_for('alice', 'sm64') / '2.zip').exists())
+                raise OSError('disk I/O error')
+            return real()
+        with patch.object(cloud_saves.time, 'time', side_effect=failing_in_upload), \
+                self.assertRaises(OSError):
+            self.put('alice', 'sm64', archive({'s.sav': b'two'}))
+        files = sorted(p.name for p in cloud_saves.folder_for('alice', 'sm64').iterdir())
+        self.assertEqual(files, ['1.zip'], 'no unrecorded version or temporary upload left behind')
+        self.assertEqual(self.put('alice', 'sm64', archive({'s.sav': b'three'})).json['version'], 2)
+
     def test_accounts_are_isolated(self):
         self.put('alice', 'zelda3', archive({'a.sav': b'alice'}))
         self.assertEqual(self.client.get('/api/native/v1/cloud-saves', headers=self.headers('bob')).json['games'], [])

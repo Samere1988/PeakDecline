@@ -10,6 +10,7 @@ import io
 import os
 from pathlib import Path, PurePosixPath
 import re
+import secrets
 import stat
 import time
 import zipfile
@@ -114,24 +115,33 @@ def upload(game):
     folder = folder_for(g.native_user.id, game)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     digest = hashlib.sha256(raw).hexdigest()
-    with transaction() as connection:
-        latest = connection.execute('SELECT MAX(version) FROM cloud_saves WHERE user_id=? AND game=?',
-                                    (g.native_user.id, game)).fetchone()[0] or 0
-        version = latest + 1
-        target = folder / f'{version}.zip'
-        temporary = folder / f'.{version}.{os.getpid()}.upload'
+    # Write the upload before taking the database lock: the lock is shared with every account,
+    # lobby and friends request, and only needs to cover numbering the version and a rename.
+    temporary, placed = folder / f'.{secrets.token_hex(8)}.upload', None
+    try:
         temporary.write_bytes(raw)
         temporary.chmod(0o600)
-        os.replace(temporary, target)
-        connection.execute('INSERT INTO cloud_saves VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                           (g.native_user.id, game, version, manifest, digest, len(raw), modified,
-                            int(time.time()), device))
-        old = connection.execute('SELECT version FROM cloud_saves WHERE user_id=? AND game=? '
-                                 'ORDER BY version DESC LIMIT -1 OFFSET ?',
-                                 (g.native_user.id, game, KEEP_VERSIONS)).fetchall()
-        for record in old:
-            connection.execute('DELETE FROM cloud_saves WHERE user_id=? AND game=? AND version=?',
-                               (g.native_user.id, game, record['version']))
+        with transaction() as connection:
+            latest = connection.execute('SELECT MAX(version) FROM cloud_saves WHERE user_id=? AND game=?',
+                                        (g.native_user.id, game)).fetchone()[0] or 0
+            version = latest + 1
+            placed = folder / f'{version}.zip'
+            os.replace(temporary, placed)
+            connection.execute('INSERT INTO cloud_saves VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                               (g.native_user.id, game, version, manifest, digest, len(raw), modified,
+                                int(time.time()), device))
+            old = connection.execute('SELECT version FROM cloud_saves WHERE user_id=? AND game=? '
+                                     'ORDER BY version DESC LIMIT -1 OFFSET ?',
+                                     (g.native_user.id, game, KEEP_VERSIONS)).fetchall()
+            for record in old:
+                connection.execute('DELETE FROM cloud_saves WHERE user_id=? AND game=? AND version=?',
+                                   (g.native_user.id, game, record['version']))
+    except BaseException:
+        if placed is not None:
+            placed.unlink(missing_ok=True)  # the version was never recorded
+        raise
+    finally:
+        temporary.unlink(missing_ok=True)
     for record in old:
         (folder / f"{record['version']}.zip").unlink(missing_ok=True)
     return jsonify(version=version, sha256=digest), 201
