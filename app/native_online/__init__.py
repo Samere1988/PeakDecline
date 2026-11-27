@@ -1,7 +1,7 @@
 """Account and invitation API for the customized ES-DE frontend; no website lobby UI."""
 import os
 from flask import Blueprint, request
-from . import auth, rooms, play_history, social, social_friends, social_messages, launcher_lobbies, social_store
+from . import auth, cloud_saves, rooms, play_history, social, social_friends, social_messages, launcher_lobbies, social_store
 from .store import initialize
 
 
@@ -39,3 +39,5 @@ def register(app):
         return response
 
     app.register_blueprint(blueprint)
+    # Binary uploads, so outside the JSON-only, 8 KB request rules above.
+    cloud_saves.register(app)
