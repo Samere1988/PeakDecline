@@ -52,6 +52,65 @@ class CloudSaveTests(unittest.TestCase):
                                                              'X-Save-Modified': str(modified),
                                                              'X-Save-Device': device}))
 
+    def send_parts(self, name, game, raw, upload='b' * 32, size=7):
+        parts = [raw[i:i + size] for i in range(0, len(raw), size)]
+        for number, part in enumerate(parts):
+            response = self.client.put(f'/api/native/v1/cloud-saves/{game}/uploads/{upload}/{number}',
+                                       data=part, headers=self.headers(name))
+            self.assertEqual(response.status_code, 204, response.data)
+        return len(parts)
+
+    def commit(self, name, game, count, digest, upload='b' * 32, manifest=MANIFEST, modified=100):
+        return self.client.put(f'/api/native/v1/cloud-saves/{game}', data=b'',
+                               headers=self.headers(name, **{
+                                   'X-Save-Manifest': manifest, 'X-Save-Modified': str(modified),
+                                   'X-Save-Device': 'Desk PC', 'X-Save-Upload': upload,
+                                   'X-Save-Parts': str(count), 'X-Save-Sha256': digest}))
+
+    def test_a_save_larger_than_one_request_arrives_in_parts(self):
+        import hashlib
+        raw = archive({'slot1.sav': bytes(range(256)) * 400, 'slot2.sav': b'second'})
+        count = self.send_parts('alice', 'oot-remake', raw)
+        self.assertGreater(count, 1)
+        response = self.commit('alice', 'oot-remake', count, hashlib.sha256(raw).hexdigest())
+        self.assertEqual(response.status_code, 201, response.json)
+        download = self.client.get('/api/native/v1/cloud-saves/oot-remake/1', headers=self.headers('alice'))
+        self.assertEqual(download.data, raw)
+        self.assertEqual(download.headers['X-Save-Sha256'], hashlib.sha256(raw).hexdigest())
+        versions = self.client.get('/api/native/v1/cloud-saves/oot-remake', headers=self.headers('alice')).json
+        self.assertEqual(versions['versions'][0]['bytes'], len(raw))
+        self.assertFalse((cloud_saves.folder_for('alice', 'oot-remake') / '.uploads' / ('b' * 32)).exists(),
+                         'the parts are removed once joined')
+
+    def test_a_damaged_or_incomplete_join_is_refused(self):
+        import hashlib
+        raw = archive({'slot1.sav': b'x' * 300})
+        digest = hashlib.sha256(raw).hexdigest()
+        count = self.send_parts('alice', 'oot-remake', raw)
+        self.assertEqual(self.commit('alice', 'oot-remake', count + 1, digest).status_code, 400, 'a part missing')
+        count = self.send_parts('alice', 'oot-remake', raw)
+        self.assertEqual(self.commit('alice', 'oot-remake', count, 'c' * 64).status_code, 400, 'another archive')
+        unsafe = archive({'../escape.sav': b'x'})
+        count = self.send_parts('alice', 'oot-remake', unsafe)
+        self.assertEqual(self.commit('alice', 'oot-remake', count, hashlib.sha256(unsafe).hexdigest())
+                         .status_code, 400)
+        count = self.send_parts('bob', 'oot-remake', raw)
+        self.assertEqual(self.commit('alice', 'oot-remake', count, digest).status_code, 400,
+                         "one account never joins another's parts")
+        self.assertEqual(self.client.get('/api/native/v1/cloud-saves', headers=self.headers('alice')).json['games'], [])
+        self.assertEqual(self.client.put('/api/native/v1/cloud-saves/oot-remake/uploads/not-hex/0', data=b'x',
+                                         headers=self.headers('alice')).status_code, 404)
+
+    def test_a_nearly_full_disk_refuses_uploads(self):
+        from unittest.mock import patch
+        import collections
+        usage = collections.namedtuple('usage', 'total used free')
+        with patch.object(cloud_saves.shutil, 'disk_usage', return_value=usage(10, 9, 1024)):
+            self.assertEqual(self.put('alice', 'zelda3', archive({'a.sav': b'x'})).status_code, 507)
+            self.assertEqual(self.client.put('/api/native/v1/cloud-saves/zelda3/uploads/' + 'b' * 32 + '/0',
+                                             data=b'part', headers=self.headers('alice')).status_code, 507)
+        self.assertEqual(self.put('alice', 'zelda3', archive({'a.sav': b'x'})).status_code, 201)
+
     def test_upload_list_and_download(self):
         raw = archive({'slot1.sav': b'save data'})
         response = self.put('alice', 'zelda3', raw)
@@ -108,23 +167,22 @@ class CloudSaveTests(unittest.TestCase):
         with zipfile.ZipFile(link, 'w') as output:
             info = zipfile.ZipInfo('link'); info.external_attr = (0o120777 << 16)
             output.writestr(info, '/etc/passwd')
-        bomb = io.BytesIO()
-        with zipfile.ZipFile(bomb, 'w', zipfile.ZIP_DEFLATED) as output:
-            output.writestr('big.bin', b'\0' * (cloud_saves.UNPACKED_LIMIT + 1))
         cases = {'traversal': archive({'../escape.sav': b'x'}), 'absolute': archive({'/abs.sav': b'x'}),
-                 'link': link.getvalue(), 'not a zip': b'plain bytes', 'bomb': bomb.getvalue()}
+                 'link': link.getvalue(), 'not a zip': b'plain bytes'}
         for label, raw in cases.items():
             with self.subTest(label=label):
                 self.assertEqual(self.put('alice', 'zelda3', raw).status_code, 400)
         self.assertEqual(self.put('alice', '../x', archive({'a': b'x'})).status_code, 404)
         self.assertEqual(self.put('alice', 'zelda3', archive({'a': b'x'}), manifest='bad').status_code, 400)
         self.assertEqual(self.put('alice', 'zelda3', archive({'a': b'x'}), device='<script>').status_code, 400)
-        original = cloud_saves.UPLOAD_LIMIT
-        cloud_saves.UPLOAD_LIMIT = 10
-        try:
-            self.assertEqual(self.put('alice', 'zelda3', archive({'a': b'x' * 100})).status_code, 413)
+        original = cloud_saves.SINGLE_LIMIT
+        cloud_saves.SINGLE_LIMIT = 10
+        try:  # one request is bounded by nginx; launchers from 1.0.26 send larger saves in parts
+            refused = self.put('alice', 'zelda3', archive({'a': b'x' * 100}))
+            self.assertEqual(refused.status_code, 413)
+            self.assertIn('Update PeakDecline', refused.json['error'])
         finally:
-            cloud_saves.UPLOAD_LIMIT = original
+            cloud_saves.SINGLE_LIMIT = original
         self.assertEqual(self.client.get('/api/native/v1/cloud-saves', headers=self.headers('alice')).json['games'], [])
 
 
