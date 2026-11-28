@@ -149,6 +149,17 @@ class PlayHistoryTests(unittest.TestCase):
             self.skipTest('peakdecline-harness checkout is not beside this repository')
         self.assertEqual(GAME_IDS, {game['id'] for game in json.loads(catalog.read_text())})
 
+    def test_spyro_sessions_do_not_block_other_games_in_the_same_batch(self):
+        games = ('spyro1', 'spyro2', 'spyro3', 'oot-remake')
+        events = [self.event(number, number * 30) | {'game': game}
+                  for number, game in enumerate(games, 1)]
+        response = self.sync(events)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json['acknowledged']), len(games))
+        self.assertEqual({row['game']: row['seconds'] for row in self.history()['games']},
+                         {game: number * 30 for number, game in enumerate(games, 1)})
+        self.assertEqual(self.history('bob')['games'], [])
+
 
 if __name__ == '__main__':
     unittest.main()
