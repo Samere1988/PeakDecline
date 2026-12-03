@@ -10,7 +10,7 @@ from .store import transaction
 GAME_IDS = frozenset(('zelda3', 'sonic1', 'sonic2', 'devilutionx', 'perfectdark',
                       'driver2', 'sm64', 'mk64', 'cmr2', 'fzerox', 'oot', 'smash64',
                       'marioparty', 'marioparty2', 'oot-remake', 'gow3', 'ufc3', 'mk8',
-                      'spyro1', 'spyro2', 'spyro3'))
+                      'spyro1', 'spyro2', 'spyro3', 'jackal'))
 MAX_BATCH = 32
 MAX_SECONDS = 366 * 24 * 60 * 60
 MIN_TIMESTAMP = 946684800
