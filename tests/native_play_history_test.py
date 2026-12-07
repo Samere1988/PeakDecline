@@ -150,7 +150,7 @@ class PlayHistoryTests(unittest.TestCase):
         self.assertEqual(GAME_IDS, {game['id'] for game in json.loads(catalog.read_text())})
 
     def test_spyro_sessions_do_not_block_other_games_in_the_same_batch(self):
-        games = ('spyro1', 'spyro2', 'spyro3', 'jackal', 'oot-remake')
+        games = ('spyro1', 'spyro2', 'spyro3', 'jackal', 'strikegunner', 'oot-remake')
         events = [self.event(number, number * 30) | {'game': game}
                   for number, game in enumerate(games, 1)]
         response = self.sync(events)
